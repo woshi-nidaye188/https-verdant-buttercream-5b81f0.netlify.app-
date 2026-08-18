@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>小狗抠图工具 - 全自动版</title>
+<style>
+  body { font-family: system-ui, sans-serif; padding: 20px; max-width: 900px; margin: 0 auto; background: #fafafa; }
+  h1 { color: #333; }
+  .card { background: #fff; border: 1px solid #eee; border-radius: 8px; padding: 20px; margin: 15px 0; box-shadow: 0 1px 3px rgba(0,0,0,0.04); }
+  button { padding: 10px 22px; background: #4a90e2; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; margin: 5px; transition: all .15s; }
+  button:hover { background: #357abd; transform: translateY(-1px); }
+  button:disabled { background: #bbb; cursor: not-allowed; transform: none; }
+  button.primary { background: #2ecc71; }
+  button.primary:hover { background: #27ae60; }
+  button.warn { background: #e67e22; }
+  input[type=file] { margin: 10px 0; padding: 8px; border: 1px dashed #ccc; border-radius: 6px; width: 100%; box-sizing: border-box; background: #fafafa; }
+  #origPreview { max-width: 100%; max-height: 320px; margin: 12px 0; border: 1px solid #eee; border-radius: 4px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 16px; }
+  .dog { border: 1px solid #eee; border-radius: 8px; padding: 12px; text-align: center; background: #fafafa; }
+  .dog img { max-width: 200px; max-height: 200px; display: block; margin: 0 auto 8px; background: repeating-conic-gradient(#f0f0f0 0% 25%, #fff 0% 50%) 50% / 16px 16px; border-radius: 4px; }
+  .dog .meta { font-size: 12px; color: #777; }
+  .status { padding: 10px 14px; margin: 10px 0; border-radius: 6px; font-size: 14px; }
+  .status.ok { background: #e8f5e9; color: #2e7d32; }
+  .status.err { background: #ffebee; color: #c62828; }
+  .status.info { background: #e3f2fd; color: #1565c0; }
+  pre { background: #263238; color: #aed581; padding: 12px; border-radius: 6px; font-size: 12px; max-height: 200px; overflow: auto; }
+  .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .label { font-weight: 600; color: #555; display: block; margin-bottom: 6px; }
+</style>
+</head>
+<body>
+<h1>🐶 线条小狗抠图工具（白色背景 → 透明PNG）</h1>
+
+<div class="card">
+  <span class="label">步骤 1：选择包含4只小狗的原始图片（用户上传的那张）</span>
+  <input type="file" id="fileInput" accept="image/png,image/jpeg">
+  <div class="row">
+    <button id="uploadBtn" disabled>上传图片到服务器</button>
+    <button id="autoBtn" class="warn" title="如果服务器目录已有原图则自动跳过上传">🔍 自动检查目录中的小狗原图</button>
+  </div>
+  <img id="origPreview" alt="原图预览">
+</div>
+
+<div class="card">
+  <span class="label">步骤 2：执行抠图（使用服务器端 System.Drawing 处理，结果保存到原文件夹）</span>
+  <div class="row">
+    <button id="cutBtn" class="primary" disabled>开始抠出 4 只小狗 ✂️</button>
+    <button id="listBtn">📂 刷新结果列表</button>
+  </div>
+  <div id="status" class="status info">等待操作...</div>
+  <pre id="log">日志输出：</pre>
+</div>
+
+<div class="card">
+  <span class="label">步骤 3：抠图结果（透明背景 PNG，已保存到原文件夹）</span>
+  <div id="grid" class="grid"></div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = (m) => { $('log').textContent += '\n' + m; console.log(m); $('log').scrollTop = 1e9; };
+const setStatus = (m, cls='info') => { $('status').textContent = m; $('status').className = 'status ' + cls; };
+
+$('fileInput').addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  $('origPreview').src = url;
+  $('uploadBtn').disabled = false;
+  log(`已选择文件：${f.name}，${(f.size/1024).toFixed(1)} KB`);
+  setStatus('图片已就绪，点击"上传图片到服务器"按钮', 'info');
+});
+
+$('uploadBtn').addEventListener('click', async () => {
+  const f = $('fileInput').files[0];
+  if (!f) return;
+  $('uploadBtn').disabled = true;
+  setStatus('正在上传原图到服务器...', 'info');
+  try {
+    const buf = await f.arrayBuffer();
+    const res = await fetch('/api/upload-original', { method: 'POST', body: buf });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '上传失败');
+    log(`✅ 原图已保存：${data.path} (${(data.size/1024).toFixed(1)} KB)`);
+    setStatus('原图上传并保存成功！现在可以执行抠图了', 'ok');
+    $('cutBtn').disabled = false;
+  } catch (e) {
+    setStatus('上传失败：' + e.message, 'err');
+    log('❌ 上传失败：' + e.message);
+    $('uploadBtn').disabled = false;
+  }
+});
+
+$('autoBtn').addEventListener('click', async () => {
+  setStatus('检查服务器目录是否已有小狗原图...', 'info');
+  try {
+    const res = await fetch('/api/list');
+    const data = await res.json();
+    log('当前目录小狗相关文件：' + (data.files||[]).map(f=>f.Name).join(', ') || '(空)');
+    // 也检查 dogs_original.png
+    const listRes = await fetch('/api/list').then(r=>r.json());
+    const files = listRes.files || [];
+    const hasOrig = files.some(f => /original|原图|dogs/i.test(f.Name));
+    if (hasOrig) {
+      setStatus('找到原始图片，可以直接执行抠图', 'ok');
+      $('cutBtn').disabled = false;
+    } else {
+      setStatus('未找到原图，请先上传用户那张包含4只小狗的图片', 'info');
+    }
+    renderGrid(files);
+  } catch (e) { setStatus('检查失败：'+e.message, 'err'); }
+});
+
+$('cutBtn').addEventListener('click', async () => {
+  $('cutBtn').disabled = true;
+  setStatus('正在抠图中，请稍候（使用GDI+处理白色背景透明化+裁剪）...', 'info');
+  const t0 = Date.now();
+  try {
+    const res = await fetch('/api/cutout', { method: 'POST' });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || '抠图失败');
+    const dt = ((Date.now() - t0)/1000).toFixed(1);
+    log(`🎉 抠图完成！耗时 ${dt}s，共生成 ${data.results.length} 张图片：`);
+    data.results.forEach(r => log(`   · ${r.Name}.png  ${r.Width}x${r.Height}  →  ${r.Path}`));
+    setStatus(`✅ 抠图完成！4张透明背景小狗PNG已保存到原文件夹（耗时 ${dt}s）`, 'ok');
+    const list = await fetch('/api/list').then(r=>r.json());
+    renderGrid(list.files || []);
+  } catch (e) {
+    setStatus('抠图失败：' + e.message, 'err');
+    log('❌ 抠图失败：' + e.message);
+    $('cutBtn').disabled = false;
+  }
+});
+
+$('listBtn').addEventListener('click', async () => {
+  const list = await fetch('/api/list').then(r=>r.json());
+  renderGrid(list.files || []);
+});
+
+function renderGrid(files) {
+  const grid = $('grid');
+  grid.innerHTML = '';
+  const dogs = ['dog1_white_lying','dog2_brown_lying','dog3_white_dancing','dog4_brown_dancing'];
+  dogs.forEach(name => {
+    const f = files.find(x => x.Name === name + '.png');
+    const card = document.createElement('div');
+    card.className = 'dog';
+    if (f) {
+      card.innerHTML = `
+        <img src="${name}.png?t=${Date.now()}" alt="${name}">
+        <div><strong>${name}.png</strong></div>
+        <div class="meta">${(f.Length/1024).toFixed(1)} KB · 更新于 ${f.LastWrite.replace('T',' ')}</div>
+        <a href="${name}.png" download="${name}.png" style="display:inline-block;margin-top:8px;padding:6px 12px;background:#4a90e2;color:#fff;text-decoration:none;border-radius:4px;font-size:12px;">⬇️ 重新下载</a>
+      `;
+    } else {
+      card.innerHTML = `<div style="padding:40px 0;color:#aaa;">${name}.png （待生成）</div>`;
+    }
+    grid.appendChild(card);
+  });
+}
+
+// 启动时自动刷新列表
+window.addEventListener('DOMContentLoaded', () => {
+  $('listBtn').click();
+});
+</script>
+</body>
+</html>
